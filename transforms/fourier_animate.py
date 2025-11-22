@@ -98,11 +98,45 @@ class FourierAnimateTransform(TransformBase):
         super().__init__(style=style, **params)
         self.style = style
         self.params = params
+        self.extract_only = kwargs.get("extract_only", False)
 
     # ------------------------------ NumPy ------------------------------ #
+    def extract_features_numpy(self, frames):
+        """
+        Extract high-frequency magnitude maps from each frame.
+        Does NOT alter the frame — only returns auxiliary maps.
+        Useful for edge enhancement or guiding clustering.
+        """
+        features = []
+        for f in frames:
+            f32 = f.astype(np.float32) / 255.0
+
+            # Luminance channel for stable frequency read
+            y = (
+                0.299 * f32[..., 2]
+                + 0.587 * f32[..., 1]
+                + 0.114 * f32[..., 0]
+            )
+
+            F = np.fft.fftshift(np.fft.fft2(y, norm="ortho"))
+            mag = np.abs(F)
+
+            # Normalize magnitude
+            mag = mag / (mag.max() + 1e-12)
+
+            # Optional smoothing
+            mag = cv2.GaussianBlur(mag, (5, 5), 0)
+
+            features.append(mag.astype(np.float32))
+        return features
+
+
     def process_numpy(self, frames: Sequence[np.ndarray]) -> List[np.ndarray]:
         if not frames:
             return []
+        
+        if self.extract_only:
+            return frames
 
         H, W = frames[0].shape[:2]
         radius = freq_radius_numpy(H, W)
@@ -161,11 +195,46 @@ class FourierAnimateTransform(TransformBase):
         return frames
 
     # ------------------------------ Torch ------------------------------ #
+    def extract_features_torch(self, frames, device):
+        """
+        Same idea as NumPy version but batched on GPU.
+        Returns high-frequency magnitude maps.
+        """
+        import torch
+
+        x = torch.from_numpy(
+            np.stack(frames)
+        ).to(device=device).float() / 255.0    # (N,H,W,C)
+
+        x = x.permute(0, 3, 1, 2)  # (N,C,H,W)
+
+        # luminance
+        R, G, B = x[:, 2], x[:, 1], x[:, 0]
+        y = 0.299 * R + 0.587 * G + 0.114 * B  # (N,H,W)
+
+        # FFT
+        F = torch.fft.fftshift(torch.fft.fft2(y, norm="ortho"))
+        mag = torch.abs(F)
+
+        # normalize
+        mag = mag / (mag.amax(dim=(1, 2), keepdim=True) + 1e-12)
+
+        # smooth optional
+        mag = torch.nn.functional.avg_pool2d(
+            mag.unsqueeze(1), kernel_size=5, stride=1, padding=2
+        ).squeeze(1)
+
+        # return as numpy list
+        return [mag[i].detach().cpu().numpy().astype(np.float32) for i in range(mag.size(0))]
+
     def process_torch(
         self, frames: Sequence[np.ndarray], device: Optional["torch.device"]
     ) -> List[np.ndarray]:
         if not frames:
             return []
+            
+        if self.extract_only:
+            return frames
 
         device = device or detect_torch_device()
         x0 = to_float_torch(frames, device)

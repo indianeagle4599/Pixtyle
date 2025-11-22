@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Sequence, Union
 import numpy as np
 
 from processors.registry import list_transforms as registry_list_transforms
-from processors.video_processor import VideoProcessor
+from processors.video_processor import VideoProcessor, process_video_folder
 from transforms.fourier_animate import DEFAULT_STYLE, STYLE_PRESETS
 from utils.io_utils import DEFAULT_PREVIEW_HEIGHT
 from utils.tensor_utils import detect_torch_device
@@ -17,12 +17,10 @@ from utils.tensor_utils import detect_torch_device
 # Choose which transform runs in the CLI helpers. Available registry keys:
 #   - "fourier_animate": Cartoon/anime filter (STYLE_PRESETS keys below)
 #   - "kmeans_cluster": Vectorized K-Means palette reduction with smoothing
-#   - "color_pop": Contrast boosted helper-based transform
-#   - "invert": Simple color inversion
-#   - "blur": Gaussian blur
-#   - "sharpen": Unsharp masking style sharpen
-#   - "clip": Histogram clipping
-ACTIVE_TRANSFORM_NAME = "kmeans_cluster"
+#   - "edge_pop": Edge-based stylizer (ink/glow/FFT/cluster)
+#   - "cartoon_combo": Fourier ➜ KMeans ➜ EdgePop ➜ color finishing
+#   - "color_pop", "invert", "blur", "sharpen", "clip": utility transforms
+ACTIVE_TRANSFORM_NAME = "cartoon_combo"
 
 # Active preset when using the Fourier-based transform. Available styles are the
 # keys in STYLE_PRESETS (keep FOURIER_STYLE in that set to avoid import errors).
@@ -36,13 +34,56 @@ if FOURIER_STYLE not in STYLE_PRESETS:
 # Default parameters for the clustering transform. Supported metrics:
 # "euclidean", "manhattan", "cosine", "rmsd", "mad", "angular".
 KMEANS_DEFAULT_PARAMS: Dict[str, Union[int, float, str, bool]] = {
-    "k": 9,
+    "k": 7,
     "metric": "euclidean",
-    "max_iter": 25,
-    "tolerance": 1e-4,
+    "max_iter": 50,
+    "tolerance": 1e-2,
     "init": "kmeans++",  # or "random"
     "temporal_smoothing": True,
     "smoothing_alpha": 0.2,
+    "spatial_weight": 0.15,
+    "color_weight": 1.0,
+    "preserve_luminance": True,
+}
+
+EDGE_POP_DEFAULT_PARAMS: Dict[str, Union[int, float, bool, str]] = {
+    "mode": "ink",
+    "strength": 0.85,
+    "smoothness": 5.0,
+    "threshold": 0.15,
+    "glow_blur": 11,
+    "apply_contrast": True,
+    "edge_operator": "sobel",
+    "thin_iters": 1,
+    "dilate_iters": 0,
+    "edge_blur": 0,
+}
+
+CARTOON_COMBO_DEFAULT_PARAMS: Dict[str, Union[bool, float]] = {
+    "use_fourier": False,
+    "use_kmeans": True,
+    "use_edge_pop": True,
+    "use_color_pop": True,
+    "use_contrast_clip": False,
+    "contrast_low": 2.0,
+    "contrast_high": 98.0,
+    "edge_alpha": 0.55,
+    "fade_to_original": 0.05,
+    "edge_mask_ema": 0.25,
+}
+
+SCENE_DETECTOR_OPTIONS: Dict[str, Union[str, float, int]] = {
+    "method": "hist",
+    "threshold": 0.35,
+    "hysteresis": 0.05,
+    "num_bins": 48,
+}
+
+VIDEO_PIPELINE_OPTIONS: Dict[str, bool] = {
+    "save_intermediate": False,
+    "keep_temp": False,
+    "overwrite_original": True,
+    "audio_merge": True,
 }
 
 
@@ -52,6 +93,14 @@ def _build_transform_params(name: str) -> Dict[str, Union[int, float, str, bool]
     if name == "kmeans_cluster":
         # Copy so edits to FRAME_PROCESSOR do not mutate global defaults.
         return dict(KMEANS_DEFAULT_PARAMS)
+    if name == "edge_pop":
+        return dict(EDGE_POP_DEFAULT_PARAMS)
+    if name == "cartoon_combo":
+        combo = dict(CARTOON_COMBO_DEFAULT_PARAMS)
+        combo.setdefault("fourier_params", {"style": FOURIER_STYLE})
+        combo.setdefault("kmeans_params", dict(KMEANS_DEFAULT_PARAMS))
+        combo.setdefault("edge_pop_params", dict(EDGE_POP_DEFAULT_PARAMS))
+        return combo
     return {}
 
 
@@ -77,13 +126,31 @@ def _resolve_output_suffix(
 
 
 # Global default processor mirrors previous behavior but is now configurable.
-ACTIVE_TRANSFORM_PARAMS = _build_transform_params(ACTIVE_TRANSFORM_NAME)
-FRAME_PROCESSOR = VideoProcessor(
-    transform_name=ACTIVE_TRANSFORM_NAME,
-    transform_params=dict(ACTIVE_TRANSFORM_PARAMS),
-    device=detect_torch_device(),
-    style=_processor_style(ACTIVE_TRANSFORM_NAME),
-)
+
+
+def _create_frame_processor() -> VideoProcessor:
+    params = dict(_build_transform_params(ACTIVE_TRANSFORM_NAME))
+    return VideoProcessor(
+        transform_name=ACTIVE_TRANSFORM_NAME,
+        transform_params=params,
+        device=detect_torch_device(),
+        style=_processor_style(ACTIVE_TRANSFORM_NAME),
+        scene_change_params=dict(SCENE_DETECTOR_OPTIONS),
+        save_intermediate=VIDEO_PIPELINE_OPTIONS["save_intermediate"],
+        keep_temp=VIDEO_PIPELINE_OPTIONS["keep_temp"],
+        overwrite_original=VIDEO_PIPELINE_OPTIONS["overwrite_original"],
+        audio_merge=VIDEO_PIPELINE_OPTIONS["audio_merge"],
+    )
+
+
+FRAME_PROCESSOR = _create_frame_processor()
+
+
+def rebuild_frame_processor() -> VideoProcessor:
+    """Rebuild the global processor after editing config constants."""
+    global FRAME_PROCESSOR
+    FRAME_PROCESSOR = _create_frame_processor()
+    return FRAME_PROCESSOR
 
 
 def list_available_transforms() -> List[str]:
@@ -110,7 +177,7 @@ def preview_random_frames(
     video_paths: Sequence[Union[str, Path]],
     target_height: int = DEFAULT_PREVIEW_HEIGHT // 2,
     window_name: str = "Preview Random Frame",
-    sample_batch_size: int = 2,
+    sample_batch_size: int = 16,
 ) -> None:
     FRAME_PROCESSOR.preview_random_frames(
         video_paths=video_paths,
@@ -131,12 +198,19 @@ def process_video_frames(
     use_async_writer: bool = True,
     writer_queue_size: int = 16,
 ) -> Path:
-    """Read a video frame by frame, process each image, and save a new mp4.
+    """Process a single video using the shared :class:`VideoProcessor`.
 
-    When suffix is None a compact default is used:
-        - "transform_style" if the transform exposes a string "style" param
-        - otherwise just "transform".
-    Pass a custom string to override this behavior.
+    When suffix is None a compact default is used ("transform_style" when
+    available, otherwise just "transform"). Output files are always written via
+    the safe pipeline in :mod:`processors.video_processor`:
+        1. Silent video -> .vid_temp/video_processed/<uuid>.mp4
+        2. Optional audio merge -> <uuid>_with_audio.mp4
+        3. Atomic replacement of the final output with a .bak backup
+
+    Configure :data:`VIDEO_PIPELINE_OPTIONS` to enable audio passthrough,
+    intermediate debug frame dumps, and temp folder retention. Call
+    :func:`rebuild_frame_processor` if you edit any of the module-level
+    configuration at runtime.
     """
     target_suffix = _resolve_output_suffix(
         suffix, FRAME_PROCESSOR.transform_name, FRAME_PROCESSOR.transform_params
@@ -157,16 +231,50 @@ def process_video_frames(
     )
 
 
+def process_video_directory(
+    folder_path: Union[str, Path],
+    output_root: Optional[Union[str, Path]] = None,
+    suffix: Optional[str] = None,
+    recurse: bool = True,
+    **kwargs,
+) -> List[Path]:
+    """Batch process an entire folder using the configured transform."""
+    target_suffix = _resolve_output_suffix(
+        suffix, FRAME_PROCESSOR.transform_name, FRAME_PROCESSOR.transform_params
+    )
+    processor_options = {
+        "device": FRAME_PROCESSOR.device,
+        "batch_size": FRAME_PROCESSOR.batch_size,
+        "use_async_writer": FRAME_PROCESSOR.use_async_writer,
+        "writer_queue_size": FRAME_PROCESSOR.writer_queue_size,
+        "style": _processor_style(FRAME_PROCESSOR.transform_name),
+        "scene_change_params": dict(SCENE_DETECTOR_OPTIONS),
+        **VIDEO_PIPELINE_OPTIONS,
+    }
+    return process_video_folder(
+        folder_path=folder_path,
+        transform=FRAME_PROCESSOR.transform_name,
+        transform_params=FRAME_PROCESSOR.transform_params,
+        processor_options=processor_options,
+        output_root=output_root,
+        suffix=target_suffix,
+        recurse=recurse,
+        **kwargs,
+    )
+
+
 if __name__ == "__main__":
     videos = [
-        Path("videos/fishes.mp4"),
-        Path("videos/luffy.mp4"),
+        Path("videos/saul.mp4"),
+        # Path("videos/fishes.mp4"),
+        # Path("videos/luffy.mp4"),
     ]
     output_root = Path("processed_videos")
     # Set to None to auto-name folders (e.g. "fourier_animate_anime_bold").
     suffix = None
     preview = False
-    display = True
+    display = False
+    process_folder = True
 
     if preview:
         preview_random_frames(videos, target_height=DEFAULT_PREVIEW_HEIGHT)
@@ -180,3 +288,13 @@ if __name__ == "__main__":
             display=display,
         )
         print(f"Processed video saved at: {processed}")
+
+    if process_folder:
+        folder_outputs = process_video_directory(
+            folder_path=Path("videos"),
+            output_root=output_root,
+            suffix=suffix,
+            recurse=True,
+        )
+        for path in folder_outputs:
+            print(f"[Folder] Processed: {path}")

@@ -1,10 +1,12 @@
 from pathlib import Path
-from typing import List, Optional, Sequence, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import cv2
 import numpy as np
+from tqdm import tqdm
 
 from processors.registry import get_transform
+from transforms import TransformBase
 from transforms.fourier_animate import DEFAULT_STYLE
 from utils.io_utils import iter_images_in_folder
 from utils.tensor_utils import detect_torch_device
@@ -15,17 +17,22 @@ class ImageProcessor:
 
     def __init__(
         self,
-        transform_name: str = "fourier_animate",
+        transform_name: Union[str, TransformBase] = "fourier_animate",
         transform_params: Optional[dict] = None,
         device: Optional["torch.device"] = None,
         style: str = DEFAULT_STYLE,
     ) -> None:
         params = dict(transform_params) if transform_params else {}
-        if transform_name == "fourier_animate" and "style" not in params:
-            params["style"] = style
-        self.transform = get_transform(transform_name, **params)
-        self.transform_name = transform_name
-        self.transform_params = params
+        if isinstance(transform_name, TransformBase):
+            self.transform = transform_name
+            self.transform_name = transform_name.__class__.__name__
+            self.transform_params = getattr(transform_name, "params", params)
+        else:
+            if transform_name == "fourier_animate" and "style" not in params:
+                params["style"] = style
+            self.transform = get_transform(transform_name, **params)
+            self.transform_name = transform_name
+            self.transform_params = params
         self.device = device if device is not None else detect_torch_device()
 
     def process_image(
@@ -105,4 +112,66 @@ class ImageProcessor:
         return list(targets)
 
 
-__all__ = ["ImageProcessor"]
+__all__ = ["ImageProcessor", "FolderImageProcessor", "process_image_folder"]
+
+
+class FolderImageProcessor:
+    """Batch processor that mirrors directory structures for images."""
+
+    IMAGE_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff")
+
+    def __init__(
+        self,
+        transform: Union[str, TransformBase] = "fourier_animate",
+        transform_params: Optional[dict] = None,
+        device: Optional["torch.device"] = None,
+    ) -> None:
+        self.processor = ImageProcessor(
+            transform_name=transform,
+            transform_params=transform_params,
+            device=device,
+        )
+
+    def process(
+        self,
+        input_folder: Union[str, Path],
+        output_root: Optional[Union[str, Path]] = None,
+        overwrite: bool = False,
+        extensions: Optional[Sequence[str]] = None,
+    ) -> List[Path]:
+        input_root = Path(input_folder)
+        if not input_root.exists():
+            raise FileNotFoundError(f"Input directory does not exist: {input_root}")
+
+        exts = tuple(e.lower() for e in (extensions or self.IMAGE_EXTENSIONS))
+        output_root = Path(output_root) if output_root else input_root.parent / (
+            input_root.name + "_processed"
+        )
+        written: List[Path] = []
+        images = sorted(
+            p for p in input_root.rglob("*") if p.suffix.lower() in exts
+        )
+        progress = tqdm(images, desc="Images", unit="img")
+        for img_path in progress:
+            rel = img_path.relative_to(input_root)
+            target_dir = output_root / rel.parent
+            target_path = target_dir / img_path.name
+            if target_path.exists() and not overwrite:
+                continue
+            target_dir.mkdir(parents=True, exist_ok=True)
+            self.processor.process_image(img_path, output_path=target_path)
+            written.append(target_path)
+        return written
+
+
+def process_image_folder(
+    folder_path: Union[str, Path],
+    transform: Union[str, TransformBase] = "fourier_animate",
+    transform_params: Optional[dict] = None,
+    **kwargs,
+) -> List[Path]:
+    processor = FolderImageProcessor(
+        transform=transform,
+        transform_params=transform_params,
+    )
+    return processor.process(folder_path, **kwargs)

@@ -29,6 +29,16 @@
 *.3gp
 *.m4v
 
+# Audio
+*.mp3
+*.wav
+*.flac
+*.aac
+*.ogg
+*.m4a
+*.wma
+*.mka
+
 # Common Python ignores
 __pycache__/
 *.py[cod]

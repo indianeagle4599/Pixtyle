@@ -24,6 +24,20 @@ from utils.tensor_utils import (
 EPSILON = 1e-6
 
 
+def _torch_quantile_safe(
+    flat: "torch.Tensor", q: float
+) -> "torch.Tensor":  # pragma: no cover - torch optional
+    try:
+        return torch.quantile(flat, q, dim=1, keepdim=True)
+    except RuntimeError as exc:
+        # Torch raises this when tensors exceed internal quantile capacity.
+        if "too large" not in str(exc):
+            raise
+    flat_np = flat.detach().cpu().numpy()
+    quantiles = np.quantile(flat_np, q, axis=1, keepdims=True)
+    return torch.from_numpy(quantiles).to(device=flat.device, dtype=flat.dtype)
+
+
 def freq_radius_numpy(h: int, w: int) -> np.ndarray:
     """Pixel-domain normalized radius grid in [0,1], centered at the image midpoint."""
     cy = (h - 1) / 2.0
@@ -135,8 +149,8 @@ def contrast_clip_torch(
 
     batch = x.shape[0]
     flat = x.reshape(batch, -1)
-    low = torch.quantile(flat, low_perc / 100.0, dim=1, keepdim=True)
-    high = torch.quantile(flat, high_perc / 100.0, dim=1, keepdim=True)
+    low = _torch_quantile_safe(flat, low_perc / 100.0)
+    high = _torch_quantile_safe(flat, high_perc / 100.0)
     dist = torch.clamp(high - low, min=EPSILON)
 
     view_shape = (batch,) + (1,) * (x.ndim - 1)

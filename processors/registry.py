@@ -2,8 +2,10 @@ from typing import Dict, Type
 
 from transforms import (
     BlurTransform,
-    ColorPopTransform,
     ClipTransform,
+    ColorPopTransform,
+    CombinedCartoonTransform,
+    EdgePopTransform,
     FourierAnimateTransform,
     InvertTransform,
     KMeansClusteringTransform,
@@ -19,6 +21,8 @@ REGISTRY: Dict[str, Type[TransformBase]] = {
     "sharpen": SharpenTransform,
     "clip": ClipTransform,
     "kmeans_cluster": KMeansClusteringTransform,
+    "edge_pop": EdgePopTransform,
+    "cartoon_combo": CombinedCartoonTransform,
 }
 
 
