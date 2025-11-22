@@ -1,0 +1,96 @@
+# Images
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tiff
+*.tif
+*.svg
+*.webp
+*.heic
+*.raw
+*.cr2
+*.nef
+*.arw
+*.orf
+*.rw2
+
+# Videos
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.wmv
+*.flv
+*.webm
+*.mpeg
+*.mpg
+*.3gp
+*.m4v
+
+# Common Python ignores
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+*.so
+
+# Virtual environments
+env/
+venv/
+ENV/
+.venv/
+.ENV/
+
+# Packaging / build
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+*.egg
+.installed.cfg
+
+# Test / cache / coverage
+.pytest_cache/
+.tox/
+.coverage
+.coverage.*
+.cache
+.mypy_cache/
+.pyre/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Zips
+*.zip
+*.tar.gz
+*.tar
+*.rar
+*.7z
+*.gz
+*.bz2
+*.xz
+*.tgz
+
+# Weights
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.pb
+*.tflite
+*.onnx
+*.caffemodel
+*.t7
+*.model
+*.bin
+*.meta
+*.index
