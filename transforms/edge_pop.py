@@ -111,6 +111,7 @@ class EdgePopTransform(TransformBase):
     def _process_frame(
         self, frame: np.ndarray, aux_map: Optional[np.ndarray]
     ) -> np.ndarray:
+        frame = self._ensure_three_channels(frame)
         base = frame.astype(np.float32) / 255.0
         edge_map = self._extract_edges(frame, aux_map)
         softened = self._smooth_edges(edge_map)
@@ -128,7 +129,10 @@ class EdgePopTransform(TransformBase):
     def _compute_edge_response(
         self, frame: np.ndarray, operator: str, aux_map: Optional[np.ndarray]
     ) -> np.ndarray:
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        if frame.ndim == 2:
+            gray = frame.astype(np.float32) / 255.0
+        else:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
         op = operator.lower()
         if op == "sobel":
             gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
@@ -180,6 +184,22 @@ class EdgePopTransform(TransformBase):
         mask = 1.0 - np.clip(response, 0.0, 1.0)
         return np.repeat(mask[..., None], 3, axis=2).astype(np.float32)
 
+    def _ensure_mask_shape(self, mask: np.ndarray, base: np.ndarray) -> np.ndarray:
+        mask = mask.astype(np.float32)
+        if mask.shape != base.shape[:2]:
+            mask = cv2.resize(mask, (base.shape[1], base.shape[0]))
+        mask = mask[..., None]
+        if mask.ndim == 3 and mask.shape[2] == 1:
+            mask = np.repeat(mask, 3, axis=2)
+        return mask
+
+    def _ensure_three_channels(self, frame: np.ndarray) -> np.ndarray:
+        if frame.ndim == 2:
+            return np.repeat(frame[:, :, None], 3, axis=2)
+        if frame.ndim == 3 and frame.shape[2] == 1:
+            return np.repeat(frame, 3, axis=2)
+        return frame
+
     def _smooth_edges(self, edge_map: np.ndarray) -> np.ndarray:
         ksize = max(1, int(self.smoothness))
         ksize = ksize + 1 if ksize % 2 == 0 else ksize
@@ -194,14 +214,19 @@ class EdgePopTransform(TransformBase):
 
     def _blend_edges(self, base: np.ndarray, mask: np.ndarray) -> np.ndarray:
         mode = self.mode.lower()
-        mask_3 = mask[..., None]
+        mask_3 = self._ensure_mask_shape(mask, base)
         if mode == "glow":
             blur = self.glow_blur if self.glow_blur % 2 == 1 else self.glow_blur + 1
             if blur > 1:
                 mask_3 = cv2.GaussianBlur(mask_3, (blur, blur), 0)
             glow = mask_3 * self.strength
-            return np.clip(base + glow * (1.0 - base), 0.0, 1.0)
+            if base.ndim == 2:
+                base = np.repeat(base[..., None], 3, axis=2)
+            term = glow * (1.0 - base)
+            return np.clip(base + term, 0.0, 1.0)
         darkness = 1.0 - (mask_3 * self.strength)
+        if base.ndim == 2:
+            base = np.repeat(base[..., None], 3, axis=2)
         return np.clip(base * darkness, 0.0, 1.0)
 
 

@@ -1,4 +1,19 @@
-"""Backward-compatible entrypoints for video processing using the modular pipeline."""
+"""Backward-compatible entrypoints for the modular video pipeline with presets.
+
+How to use this module
+----------------------
+
+1. Choose a transform by editing ``ACTIVE_TRANSFORM_NAME`` below.
+   Valid names are exposed via :func:`list_available_transforms`.
+2. Adjust the parameter dictionaries (``*_DEFAULT_PARAMS``) to tweak the look.
+3. Optional: flip flags in ``VIDEO_PIPELINE_OPTIONS`` (audio merging,
+   temp-folder retention, etc.) and ``SCENE_DETECTOR_OPTIONS``.
+4. Run ``python video_processing.py`` to process the hard-coded ``videos`` list
+   or set ``process_folder=True`` in ``__main__`` to handle the entire folder.
+
+Use :func:`describe_configuration` (automatically called in ``__main__``) to
+inspect the active configuration at runtime.
+"""
 
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Union
@@ -20,7 +35,7 @@ from utils.tensor_utils import detect_torch_device
 #   - "edge_pop": Edge-based stylizer (ink/glow/FFT/cluster)
 #   - "cartoon_combo": Fourier ➜ KMeans ➜ EdgePop ➜ color finishing
 #   - "color_pop", "invert", "blur", "sharpen", "clip": utility transforms
-ACTIVE_TRANSFORM_NAME = "cartoon_combo"
+ACTIVE_TRANSFORM_NAME = "kmeans_cluster"
 
 # Active preset when using the Fourier-based transform. Available styles are the
 # keys in STYLE_PRESETS (keep FOURIER_STYLE in that set to avoid import errors).
@@ -34,20 +49,20 @@ if FOURIER_STYLE not in STYLE_PRESETS:
 # Default parameters for the clustering transform. Supported metrics:
 # "euclidean", "manhattan", "cosine", "rmsd", "mad", "angular".
 KMEANS_DEFAULT_PARAMS: Dict[str, Union[int, float, str, bool]] = {
-    "k": 7,
-    "metric": "euclidean",
+    "k": 10,
+    "metric": "angular",
     "max_iter": 50,
     "tolerance": 1e-2,
     "init": "kmeans++",  # or "random"
     "temporal_smoothing": True,
-    "smoothing_alpha": 0.2,
-    "spatial_weight": 0.15,
+    "smoothing_alpha": 0.1,
+    "spatial_weight": 0.25,
     "color_weight": 1.0,
     "preserve_luminance": True,
 }
 
 EDGE_POP_DEFAULT_PARAMS: Dict[str, Union[int, float, bool, str]] = {
-    "mode": "ink",
+    "mode": "glow",
     "strength": 0.85,
     "smoothness": 5.0,
     "threshold": 0.15,
@@ -60,16 +75,30 @@ EDGE_POP_DEFAULT_PARAMS: Dict[str, Union[int, float, bool, str]] = {
 }
 
 CARTOON_COMBO_DEFAULT_PARAMS: Dict[str, Union[bool, float]] = {
-    "use_fourier": False,
+    "use_fourier": True,
     "use_kmeans": True,
     "use_edge_pop": True,
     "use_color_pop": True,
     "use_contrast_clip": False,
     "contrast_low": 2.0,
     "contrast_high": 98.0,
-    "edge_alpha": 0.55,
-    "fade_to_original": 0.05,
+    "edge_alpha": 0.35,
+    "fade_to_original": 0.12,
     "edge_mask_ema": 0.25,
+}
+
+ENHANCED_CLUSTER_DEFAULT_PARAMS: Dict[str, Union[int, float, bool]] = {
+    "k": 12,
+    "downscale_factor": 0.45,
+    "min_cluster_size": 180,
+    "max_iter": 45,
+    "tolerance": 1e-3,
+    "euclidean_weight": 0.8,
+    "angular_weight": 0.2,
+    "edge_strength": 0.35,
+    "blend_with_original": 0.18,
+    "use_color_pop": True,
+    "use_contrast_clip": False,
 }
 
 SCENE_DETECTOR_OPTIONS: Dict[str, Union[str, float, int]] = {
@@ -101,6 +130,8 @@ def _build_transform_params(name: str) -> Dict[str, Union[int, float, str, bool]
         combo.setdefault("kmeans_params", dict(KMEANS_DEFAULT_PARAMS))
         combo.setdefault("edge_pop_params", dict(EDGE_POP_DEFAULT_PARAMS))
         return combo
+    if name == "enhanced_cluster":
+        return dict(ENHANCED_CLUSTER_DEFAULT_PARAMS)
     return {}
 
 
@@ -151,6 +182,23 @@ def rebuild_frame_processor() -> VideoProcessor:
     global FRAME_PROCESSOR
     FRAME_PROCESSOR = _create_frame_processor()
     return FRAME_PROCESSOR
+
+
+def describe_configuration() -> None:
+    """Print the currently active transform and runtime options."""
+    print("=== Video Processing Configuration ===")
+    print(f"Active transform: {FRAME_PROCESSOR.transform_name}")
+    print("Transform parameters:")
+    for key, value in sorted((FRAME_PROCESSOR.transform_params or {}).items()):
+        print(f"  • {key}: {value}")
+    print("\nScene change detector options:")
+    for key, value in SCENE_DETECTOR_OPTIONS.items():
+        print(f"  • {key}: {value}")
+    print("\nVideo pipeline options:")
+    for key, value in VIDEO_PIPELINE_OPTIONS.items():
+        print(f"  • {key}: {value}")
+    print("\nSet process_folder=True in __main__ to batch entire folders,")
+    print("or edit the 'videos' list to process specific files.")
 
 
 def list_available_transforms() -> List[str]:
@@ -272,24 +320,15 @@ if __name__ == "__main__":
     output_root = Path("processed_videos")
     # Set to None to auto-name folders (e.g. "fourier_animate_anime_bold").
     suffix = None
-    preview = False
+    preview = True
     display = False
     process_folder = True
-
-    if preview:
-        preview_random_frames(videos, target_height=DEFAULT_PREVIEW_HEIGHT)
-
-    for video_path in videos:
-        processed = process_video_frames(
-            video_path=video_path,
-            output_root=output_root,
-            suffix=suffix,
-            preview=False,
-            display=display,
-        )
-        print(f"Processed video saved at: {processed}")
+    describe_configuration()
 
     if process_folder:
+        if preview:
+            preview_random_frames(videos, target_height=DEFAULT_PREVIEW_HEIGHT)
+
         folder_outputs = process_video_directory(
             folder_path=Path("videos"),
             output_root=output_root,
@@ -298,3 +337,16 @@ if __name__ == "__main__":
         )
         for path in folder_outputs:
             print(f"[Folder] Processed: {path}")
+    else:
+        if preview:
+            preview_random_frames(videos, target_height=DEFAULT_PREVIEW_HEIGHT)
+
+        for video_path in videos:
+            processed = process_video_frames(
+                video_path=video_path,
+                output_root=output_root,
+                suffix=suffix,
+                preview=False,
+                display=display,
+            )
+            print(f"Processed video saved at: {processed}")

@@ -130,7 +130,7 @@ class KMeansClusteringTransform(TransformBase):
             centroids = new_centroids
             if shift < tolerance:
                 break
-
+        centroids, labels = self._ensure_population_numpy(pixels, centroids, labels)
         return centroids, labels
 
     def _recompute_centroids_numpy(
@@ -319,7 +319,7 @@ class KMeansClusteringTransform(TransformBase):
             centroids = new_centroids
             if shift.item() < tolerance:
                 break
-
+        centroids, labels = self._ensure_population_torch(pixels, centroids, labels, device)
         return centroids, labels
 
     def _init_centroids_torch(
@@ -449,6 +449,58 @@ class KMeansClusteringTransform(TransformBase):
         if prev.shape[1] != pixels.shape[1]:
             return None
         return prev.to(device=pixels.device, dtype=pixels.dtype)
+
+    def _ensure_population_numpy(
+        self,
+        pixels: np.ndarray,
+        centroids: np.ndarray,
+        labels: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        k = centroids.shape[0]
+        counts = np.bincount(labels, minlength=k)
+        for missing in np.where(counts == 0)[0]:
+            largest = int(np.argmax(counts))
+            if counts[largest] <= 1:
+                centroids[missing] = centroids[largest]
+                counts[missing] = 1
+                continue
+            large_idx = np.where(labels == largest)[0]
+            group = pixels[large_idx]
+            dist = np.sum((group - centroids[largest]) ** 2, axis=1)
+            move_idx = large_idx[int(np.argmax(dist))]
+            labels[move_idx] = missing
+            centroids[missing] = pixels[move_idx]
+            counts[missing] = 1
+            counts[largest] -= 1
+        return centroids, labels
+
+    def _ensure_population_torch(
+        self,
+        pixels: "torch.Tensor",
+        centroids: "torch.Tensor",
+        labels: "torch.Tensor",
+        device: "torch.device",
+    ) -> Tuple["torch.Tensor", "torch.Tensor"]:
+        k = centroids.shape[0]
+        counts = torch.bincount(labels, minlength=k).clone()
+        for missing in torch.where(counts == 0)[0]:
+            largest = int(torch.argmax(counts).item())
+            missing_idx = int(missing.item())
+            if counts[largest] <= 1:
+                centroids[missing_idx] = centroids[largest]
+                counts[missing_idx] = 1
+                continue
+            large_indices = torch.nonzero(labels == largest, as_tuple=False).squeeze(1)
+            large_pixels = pixels[large_indices]
+            diffs = large_pixels - centroids[largest]
+            dists = torch.sum(diffs * diffs, dim=1)
+            move_rel = int(torch.argmax(dists).item())
+            move_idx = int(large_indices[move_rel].item())
+            labels[move_idx] = missing_idx
+            centroids[missing_idx] = pixels[move_idx]
+            counts[missing_idx] = 1
+            counts[largest] -= 1
+        return centroids, labels
 
     def _restore_luminance_numpy(
         self, original: np.ndarray, clustered: np.ndarray, original_weight: float = 0.4

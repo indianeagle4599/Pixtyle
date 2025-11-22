@@ -2,6 +2,7 @@ from transforms.base import TransformBase
 from transforms.clustering_kmeans import KMeansClusteringTransform
 from transforms.combined_cartoon import CombinedCartoonTransform
 from transforms.edge_pop import EdgePopTransform
+from transforms.enhanced_cluster import EnhancedClusterTransform
 from transforms.fourier_animate import (
     DEFAULT_STYLE,
     STYLE_PRESETS,
@@ -24,6 +25,7 @@ __all__ = [
     "SharpenTransform",
     "ColorPopTransform",
     "EdgePopTransform",
+    "EnhancedClusterTransform",
     "KMeansClusteringTransform",
     "CombinedCartoonTransform",
     "STYLE_PRESETS",

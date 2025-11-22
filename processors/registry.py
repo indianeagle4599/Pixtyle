@@ -6,6 +6,7 @@ from transforms import (
     ColorPopTransform,
     CombinedCartoonTransform,
     EdgePopTransform,
+    EnhancedClusterTransform,
     FourierAnimateTransform,
     InvertTransform,
     KMeansClusteringTransform,
@@ -23,6 +24,7 @@ REGISTRY: Dict[str, Type[TransformBase]] = {
     "kmeans_cluster": KMeansClusteringTransform,
     "edge_pop": EdgePopTransform,
     "cartoon_combo": CombinedCartoonTransform,
+    "enhanced_cluster": EnhancedClusterTransform,
 }
 
 
