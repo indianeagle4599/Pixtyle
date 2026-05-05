@@ -1,14 +1,21 @@
 import os
+from pathlib import Path
+from typing import Optional, Union
+
 import yt_dlp
 
-def download_video(url: str, output_path: str = "videos"):
+import pixtyle_config as cfg
+
+
+def download_video(url: str, output_path: Optional[Union[str, Path]] = None):
     """Download a video from a URL using yt-dlp."""
 
-    os.makedirs(output_path, exist_ok=True)
+    output_dir = Path(output_path) if output_path else cfg.INPUT_VIDEOS_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     ydl_opts = {
-        "outtmpl": os.path.join(output_path, "%(title)s.%(ext)s"),
-        "format": "bv*+ba/b",      # Best video + best audio = max quality
+        "outtmpl": os.path.join(str(output_dir), "%(title)s.%(ext)s"),
+        "format": "bv*+ba/b",  # Best video + best audio = max quality
         "merge_output_format": "mp4",
         "noplaylist": True,
     }
@@ -19,6 +26,7 @@ def download_video(url: str, output_path: str = "videos"):
         print("Download complete!")
     except Exception as e:
         print(f"Error: {e}")
+
 
 if __name__ == "__main__":
     video_url = input("Enter the video URL: ").strip()

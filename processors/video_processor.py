@@ -216,7 +216,9 @@ class VideoProcessor:
                     dmin, dmax = float(diff.min()), float(diff.max())
                     print(f"Difference range: {dmin} .. {dmax}")
                     if dmax > dmin:
-                        diff_norm = ((diff - dmin) / (dmax - dmin) * 255).astype(np.uint8)
+                        diff_norm = ((diff - dmin) / (dmax - dmin) * 255).astype(
+                            np.uint8
+                        )
                     else:
                         diff_norm = np.zeros_like(diff, dtype=np.uint8)
 
@@ -234,9 +236,10 @@ class VideoProcessor:
                     cv2.imshow(window_name, stacked)
 
                     key = cv2.waitKey(0) & 0xFF
-                    if key in {ord("q"), 27} or cv2.getWindowProperty(
-                        window_name, cv2.WND_PROP_VISIBLE
-                    ) < 1:
+                    if (
+                        key in {ord("q"), 27}
+                        or cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1
+                    ):
                         return
         finally:
             cv2.destroyWindow(window_name)
@@ -268,6 +271,13 @@ class VideoProcessor:
         if not video_path.exists():
             raise FileNotFoundError(f"Video path does not exist: {video_path}")
 
+        base_output = Path(output_root) if output_root else video_path.parent
+        target_root = (base_output / suffix) if suffix else base_output
+        output_file = target_root / f"{video_path.stem}.mp4"
+        if output_file.exists() and not self.overwrite_original:
+            print(f"Videos: skipped as found ({output_file}).")
+            return output_file
+
         if not self.keep_temp:
             # Remove artifacts from the previous run so stale audio/video does not linger.
             self._cleanup_temp_root()
@@ -286,10 +296,7 @@ class VideoProcessor:
         if preview:
             self.preview_random_frames([video_path], target_height=preview_height)
 
-        base_output = Path(output_root) if output_root else video_path.parent
-        target_root = (base_output / suffix) if suffix else base_output
         target_root.mkdir(parents=True, exist_ok=True)
-        output_file = target_root / f"{video_path.stem}.mp4"
 
         temp_silent = TEMP_VIDEO_PROCESSED / f"{run_token}.mp4"
         temp_with_audio = TEMP_VIDEO_PROCESSED / f"{run_token}_with_audio.mp4"
@@ -326,7 +333,9 @@ class VideoProcessor:
         if display:
             cv2.namedWindow(display_window, cv2.WINDOW_AUTOSIZE)
 
-        writer_flag = self.use_async_writer if use_async_writer is None else use_async_writer
+        writer_flag = (
+            self.use_async_writer if use_async_writer is None else use_async_writer
+        )
         writer_cls = AsyncVideoWriter if writer_flag else DirectVideoWriter
         writer: Optional[Union[AsyncVideoWriter, DirectVideoWriter]] = None
         frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -433,7 +442,9 @@ class VideoProcessor:
     def _write_debug_frame(self, frame_idx: int, frame: np.ndarray) -> None:
         if not self._current_run_token:
             return
-        debug_path = TEMP_DEBUG_FRAMES / f"{self._current_run_token}_frame{frame_idx:06d}.png"
+        debug_path = (
+            TEMP_DEBUG_FRAMES / f"{self._current_run_token}_frame{frame_idx:06d}.png"
+        )
         cv2.imwrite(str(debug_path), frame)
         self._temp_artifacts.append(debug_path)
 
@@ -576,7 +587,9 @@ class FolderVideoProcessor:
             raise FileNotFoundError(f"Folder does not exist: {input_root}")
         walker = input_root.rglob("*") if recurse else input_root.glob("*")
         videos = sorted(
-            p for p in walker if p.suffix.lower() in self.VIDEO_EXTENSIONS and p.is_file()
+            p
+            for p in walker
+            if p.suffix.lower() in self.VIDEO_EXTENSIONS and p.is_file()
         )
         results: List[Path] = []
         if not videos:
@@ -590,6 +603,11 @@ class FolderVideoProcessor:
         for video_path in progress:
             rel_parent = video_path.parent.relative_to(input_root)
             target_root = base_output / rel_parent
+            output_root_for_video = (target_root / suffix) if suffix else target_root
+            output_file = output_root_for_video / f"{video_path.stem}.mp4"
+            if output_file.exists() and not self.video_processor.overwrite_original:
+                print(f"Videos: skipped as found ({output_file}).")
+                continue
             processed = self.video_processor.process_video(
                 video_path=video_path,
                 output_root=target_root,

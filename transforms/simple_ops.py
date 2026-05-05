@@ -3,15 +3,11 @@ from typing import List, Optional, Sequence
 import cv2
 import numpy as np
 
-try:
-    import torch
-    import torch.nn.functional as F
-except ImportError:  # pragma: no cover - torch optional
-    torch = None  # type: ignore[assignment]
-    F = None  # type: ignore[assignment]
+import torch
+import torch.nn.functional as F
 
 from transforms.base import TransformBase
-from transforms.helpers import color_pop_numpy, color_pop_torch
+from utils.color_utils import color_pop_numpy, color_pop_torch
 from utils.tensor_utils import (
     detect_torch_device,
     to_float_numpy,
@@ -19,22 +15,6 @@ from utils.tensor_utils import (
     to_uint8_numpy,
     to_uint8_torch,
 )
-
-
-def invert_f32_numpy(x: np.ndarray) -> np.ndarray:
-    return 1.0 - x
-
-
-def invert_f32_torch(x: "torch.Tensor") -> "torch.Tensor":
-    return 1.0 - x
-
-
-def clip_f32_numpy(x: np.ndarray, low: float = 0.0, high: float = 1.0) -> np.ndarray:
-    return np.clip(x, low, high)
-
-
-def clip_f32_torch(x: "torch.Tensor", low: float = 0.0, high: float = 1.0) -> "torch.Tensor":
-    return torch.clamp(x, low, high)
 
 
 def _blur_float_numpy(x: np.ndarray, ksize: int) -> np.ndarray:
@@ -52,24 +32,6 @@ def _blur_float_torch(x: "torch.Tensor", ksize: int) -> "torch.Tensor":
     kernel = kernel.repeat(x.shape[1], 1, 1, 1)
     padding = ksize // 2
     return F.conv2d(x, kernel, padding=padding, groups=x.shape[1])
-
-
-def blur_f32_numpy(x: np.ndarray, ksize: int = 5) -> np.ndarray:
-    return _blur_float_numpy(x, ksize)
-
-
-def blur_f32_torch(x: "torch.Tensor", ksize: int = 5) -> "torch.Tensor":
-    return _blur_float_torch(x, ksize)
-
-
-def sharpen_f32_numpy(x: np.ndarray, ksize: int = 5, amount: float = 1.0) -> np.ndarray:
-    blurred = blur_f32_numpy(x, ksize)
-    return np.clip(x + amount * (x - blurred), 0.0, 1.0)
-
-
-def sharpen_f32_torch(x: "torch.Tensor", ksize: int = 5, amount: float = 1.0) -> "torch.Tensor":
-    blurred = blur_f32_torch(x, ksize)
-    return torch.clamp(x + amount * (x - blurred), 0.0, 1.0)
 
 
 class InvertTransform(TransformBase):

@@ -3,22 +3,21 @@ from typing import List, Optional, Sequence
 import cv2
 import numpy as np
 
-try:
-    import torch
-except ImportError:  # pragma: no cover - torch optional
-    torch = None  # type: ignore[assignment]
+import torch
 
 from transforms.base import TransformBase
 from transforms.helpers import (
     bandstop_mask_numpy,
     bandstop_mask_torch,
+    freq_radius_numpy,
+    freq_radius_torch,
+)
+from utils.color_utils import (
     bgr_to_yuv_torch,
     color_pop_numpy,
     color_pop_torch,
     contrast_clip_numpy,
     contrast_clip_torch,
-    freq_radius_numpy,
-    freq_radius_torch,
     posterize_numpy,
     posterize_torch,
     yuv_to_bgr_torch,
@@ -30,7 +29,6 @@ from utils.tensor_utils import (
     to_uint8_numpy,
     to_uint8_torch,
 )
-
 
 STYLE_PRESETS = {
     "anime_soft": {
@@ -88,6 +86,42 @@ STYLE_PRESETS = {
 DEFAULT_STYLE = "anime_soft"
 
 
+def _stabilize_ifft_luma_numpy(rec: np.ndarray, ref_luma_01: np.ndarray) -> np.ndarray:
+    """Map band-limited IFFT output into a sensible [0,1] range before posterize.
+
+    Masking the spectrum (especially ``edge_boost > 1``) does **not** preserve
+    per-pixel bounds: the inverse transform is real-valued but can swing well
+    outside [0,1]. Hard-clipping alone crushes luminance while original chroma
+    is re-applied → extreme, posterized colours. We match mean/std of the
+    input luma then clip; if variance collapses, fall back to min–max stretch.
+    """
+    r = rec.astype(np.float32)
+    ref = ref_luma_01.astype(np.float32)
+    m0, s0 = float(ref.mean()), float(ref.std() + 1e-8)
+    m1, s1 = float(r.mean()), float(r.std() + 1e-8)
+    if s1 < 1e-6:
+        lo, hi = float(r.min()), float(r.max())
+        out = (r - lo) / (hi - lo + 1e-12)
+    else:
+        out = (r - m1) / s1 * s0 + m0
+    return np.clip(out, 0.0, 1.0)
+
+
+def _stabilize_ifft_luma_torch(
+    rec: "torch.Tensor", ref_luma_01: "torch.Tensor"
+) -> "torch.Tensor":
+    r = rec.float()
+    ref = ref_luma_01.float()
+    m0, s0 = ref.mean(), ref.std() + 1e-8
+    m1, s1 = r.mean(), r.std() + 1e-8
+    if s1.item() < 1e-6:
+        lo, hi = r.min(), r.max()
+        out = (r - lo) / (hi - lo + 1e-12)
+    else:
+        out = (r - m1) / s1 * s0 + m0
+    return torch.clamp(out, 0.0, 1.0)
+
+
 class FourierAnimateTransform(TransformBase):
     """Cartoon-like Fourier filter implemented as a transform."""
 
@@ -112,11 +146,7 @@ class FourierAnimateTransform(TransformBase):
             f32 = f.astype(np.float32) / 255.0
 
             # Luminance channel for stable frequency read
-            y = (
-                0.299 * f32[..., 2]
-                + 0.587 * f32[..., 1]
-                + 0.114 * f32[..., 0]
-            )
+            y = 0.299 * f32[..., 2] + 0.587 * f32[..., 1] + 0.114 * f32[..., 0]
 
             F = np.fft.fftshift(np.fft.fft2(y, norm="ortho"))
             mag = np.abs(F)
@@ -130,25 +160,21 @@ class FourierAnimateTransform(TransformBase):
             features.append(mag.astype(np.float32))
         return features
 
-
     def process_numpy(self, frames: Sequence[np.ndarray]) -> List[np.ndarray]:
+        """Apply the Fourier-based stylization using the NumPy backend."""
         if not frames:
             return []
-        
         if self.extract_only:
-            return frames
+            return list(frames)
 
         H, W = frames[0].shape[:2]
         radius = freq_radius_numpy(H, W)
+        processed = [self._process_single_numpy(frame, radius) for frame in frames]
+        return self._post_process_numpy(processed)
 
-        processed: List[np.ndarray] = []
-        for frame in frames:
-            processed.append(self._process_single_numpy(frame, radius))
-
-        processed = self._post_process_numpy(processed)
-        return processed
-
-    def _process_single_numpy(self, frame: np.ndarray, radius: np.ndarray) -> np.ndarray:
+    def _process_single_numpy(
+        self, frame: np.ndarray, radius: np.ndarray
+    ) -> np.ndarray:
         p = self.params
         mask = bandstop_mask_numpy(
             radius,
@@ -164,6 +190,7 @@ class FourierAnimateTransform(TransformBase):
             Fy = np.fft.fftshift(np.fft.fft2(y, norm="ortho"))
             Fy *= mask
             rec = np.fft.ifft2(np.fft.ifftshift(Fy), norm="ortho").real
+            rec = _stabilize_ifft_luma_numpy(rec, y)
             rec = posterize_numpy(rec, posterize_levels)
             return (np.clip(rec, 0.0, 1.0) * 255.0).astype(np.uint8)
 
@@ -174,6 +201,7 @@ class FourierAnimateTransform(TransformBase):
         Fy = np.fft.fftshift(np.fft.fft2(y_f32, norm="ortho"))
         Fy *= mask
         rec_y = np.fft.ifft2(np.fft.ifftshift(Fy), norm="ortho").real
+        rec_y = _stabilize_ifft_luma_numpy(rec_y, y_f32)
         rec_y = posterize_numpy(rec_y, posterize_levels)
 
         y_proc = (np.clip(rec_y, 0.0, 1.0) * 255.0).astype(np.uint8)
@@ -202,9 +230,9 @@ class FourierAnimateTransform(TransformBase):
         """
         import torch
 
-        x = torch.from_numpy(
-            np.stack(frames)
-        ).to(device=device).float() / 255.0    # (N,H,W,C)
+        x = (
+            torch.from_numpy(np.stack(frames)).to(device=device).float() / 255.0
+        )  # (N,H,W,C)
 
         x = x.permute(0, 3, 1, 2)  # (N,C,H,W)
 
@@ -225,14 +253,16 @@ class FourierAnimateTransform(TransformBase):
         ).squeeze(1)
 
         # return as numpy list
-        return [mag[i].detach().cpu().numpy().astype(np.float32) for i in range(mag.size(0))]
+        return [
+            mag[i].detach().cpu().numpy().astype(np.float32) for i in range(mag.size(0))
+        ]
 
     def process_torch(
         self, frames: Sequence[np.ndarray], device: Optional["torch.device"]
     ) -> List[np.ndarray]:
         if not frames:
             return []
-            
+
         if self.extract_only:
             return frames
 
@@ -267,6 +297,7 @@ class FourierAnimateTransform(TransformBase):
             Fy = Fy * mask
             Fy = torch.fft.ifftshift(Fy, (-2, -1))
             rec = torch.fft.ifft2(Fy, norm="ortho").real
+            rec = _stabilize_ifft_luma_torch(rec, y)
             rec = posterize_torch(rec, posterize_levels)
             rec = torch.clamp(rec, 0.0, 1.0).unsqueeze(0)
             return to_uint8_torch(rec.unsqueeze(0))[0]
@@ -278,6 +309,7 @@ class FourierAnimateTransform(TransformBase):
         Fy = Fy * mask
         Fy = torch.fft.ifftshift(Fy, (-2, -1))
         rec_y = torch.fft.ifft2(Fy, norm="ortho").real
+        rec_y = _stabilize_ifft_luma_torch(rec_y, y)
         rec_y = posterize_torch(rec_y, posterize_levels)
         rec_y = torch.clamp(rec_y, 0.0, 1.0)
 

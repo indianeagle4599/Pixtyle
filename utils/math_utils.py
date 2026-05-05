@@ -2,19 +2,13 @@ from typing import Union
 
 import numpy as np
 
-try:
-    import torch
-
-    TORCH_AVAILABLE = True
-except ImportError:  # pragma: no cover - torch optional
-    torch = None  # type: ignore[assignment]
-    TORCH_AVAILABLE = False
+import torch
 
 ArrayLike = Union[np.ndarray, "torch.Tensor"]
 
 
 def _to_numpy(x: ArrayLike) -> np.ndarray:
-    if TORCH_AVAILABLE and isinstance(x, torch.Tensor):
+    if isinstance(x, torch.Tensor):
         return x.detach().cpu().numpy()
     return np.asarray(x)
 

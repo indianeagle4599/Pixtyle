@@ -1,0 +1,7 @@
+# sr/ — TensorFlow stack (see environment.yml for conda pins)
+numpy
+opencv-python
+tensorflow
+tensorflow-addons
+Pillow
+matplotlib

@@ -48,6 +48,9 @@ class ImageProcessor:
             if frame is None:
                 raise FileNotFoundError(f"Unable to read image at {image}")
 
+        reset_fn = getattr(self.transform, "reset_state", None)
+        if callable(reset_fn):
+            reset_fn()
         processed = self.transform.process([frame], device=self.device)[0]
 
         if output_path:
@@ -69,8 +72,10 @@ class ImageProcessor:
         if not input_dir.exists():
             raise FileNotFoundError(f"Input directory does not exist: {input_dir}")
 
-        target_root = Path(output_dir) if output_dir else input_dir.parent / (
-            input_dir.name + "_processed"
+        target_root = (
+            Path(output_dir)
+            if output_dir
+            else input_dir.parent / (input_dir.name + "_processed")
         )
         target_root.mkdir(parents=True, exist_ok=True)
 
@@ -102,11 +107,12 @@ class ImageProcessor:
 
         return written
 
-    def _flush_batch(
-        self, frames: List[np.ndarray], targets: List[Path]
-    ) -> List[Path]:
-        outputs = self.transform.process(frames, device=self.device)
-        for out, target in zip(outputs, targets):
+    def _flush_batch(self, frames: List[np.ndarray], targets: List[Path]) -> List[Path]:
+        reset_fn = getattr(self.transform, "reset_state", None)
+        for frame, target in zip(frames, targets):
+            if callable(reset_fn):
+                reset_fn()
+            out = self.transform.process([frame], device=self.device)[0]
             target.parent.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(target), out)
         return list(targets)
@@ -118,7 +124,14 @@ __all__ = ["ImageProcessor", "FolderImageProcessor", "process_image_folder"]
 class FolderImageProcessor:
     """Batch processor that mirrors directory structures for images."""
 
-    IMAGE_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff")
+    IMAGE_EXTENSIONS: Tuple[str, ...] = (
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".bmp",
+        ".webp",
+        ".tiff",
+    )
 
     def __init__(
         self,
@@ -144,13 +157,13 @@ class FolderImageProcessor:
             raise FileNotFoundError(f"Input directory does not exist: {input_root}")
 
         exts = tuple(e.lower() for e in (extensions or self.IMAGE_EXTENSIONS))
-        output_root = Path(output_root) if output_root else input_root.parent / (
-            input_root.name + "_processed"
+        output_root = (
+            Path(output_root)
+            if output_root
+            else input_root.parent / (input_root.name + "_processed")
         )
         written: List[Path] = []
-        images = sorted(
-            p for p in input_root.rglob("*") if p.suffix.lower() in exts
-        )
+        images = sorted(p for p in input_root.rglob("*") if p.suffix.lower() in exts)
         progress = tqdm(images, desc="Images", unit="img")
         for img_path in progress:
             rel = img_path.relative_to(input_root)

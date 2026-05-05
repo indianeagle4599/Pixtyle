@@ -1,0 +1,314 @@
+"""Shared clustering utilities (K-Means init, distance, centroid recompute, population balancing)."""
+
+from typing import Optional, Tuple
+
+import numpy as np
+import cv2
+
+import torch
+
+EPSILON = 1e-6
+
+
+# --------------------------- NumPy helpers --------------------------- #
+def prepare_pixels_numpy(
+    frame: np.ndarray, spatial_weight: float, color_weight: float
+) -> Tuple[np.ndarray, Tuple[int, int, int], int]:
+    h, w, c = frame.shape
+    normalized = frame.astype(np.float32) / 255.0
+    color = normalized.reshape(-1, c) * (color_weight if color_weight != 0 else 1.0)
+    if spatial_weight > 0.0:
+        yy, xx = np.meshgrid(
+            np.linspace(0.0, 1.0, h, dtype=np.float32),
+            np.linspace(0.0, 1.0, w, dtype=np.float32),
+            indexing="ij",
+        )
+        coords = np.stack([yy, xx], axis=-1).reshape(-1, 2)
+        pixels = np.concatenate([color, coords * spatial_weight], axis=1)
+    else:
+        pixels = color
+    return pixels, (h, w, c), c
+
+
+def init_centroids_numpy(
+    pixels: np.ndarray, k: int, init: str, rng: Optional[np.random.Generator] = None
+) -> np.ndarray:
+    rng = rng or np.random.default_rng()
+    n_samples, c = pixels.shape
+    replace = n_samples < k
+    if init == "random":
+        indices = rng.choice(n_samples, size=k, replace=replace)
+        return pixels[indices].copy()
+
+    centroids = np.empty((k, c), dtype=np.float32)
+    first = rng.integers(0, n_samples)
+    centroids[0] = pixels[first]
+
+    closest = np.full(n_samples, np.inf, dtype=np.float32)
+    for idx in range(1, k):
+        diff = pixels[:, None, :] - centroids[:idx][None, :, :]
+        dist_sq = np.sum(diff * diff, axis=2)
+        closest = np.minimum(closest, dist_sq.min(axis=1))
+        probs = closest / (closest.sum() + EPSILON)
+        next_idx = rng.choice(n_samples, p=probs)
+        centroids[idx] = pixels[next_idx]
+
+    return centroids
+
+
+def compute_distance_numpy(
+    pixels: np.ndarray,
+    centroids: np.ndarray,
+    metric: str,
+    *,
+    euclidean_weight: float = 0.8,
+    angular_weight: float = 0.2,
+) -> np.ndarray:
+    metric = metric.lower()
+    diff = pixels[:, None, :] - centroids[None, :, :]
+
+    if metric == "euclidean":
+        return np.sqrt(np.sum(diff * diff, axis=2))
+    if metric == "manhattan":
+        return np.sum(np.abs(diff), axis=2)
+    if metric == "rmsd":
+        return np.sqrt(np.mean(diff * diff, axis=2))
+    if metric == "mad":
+        return np.mean(np.abs(diff), axis=2)
+
+    dot = pixels @ centroids.T
+    norm_pixels = np.linalg.norm(pixels, axis=1, keepdims=True) + EPSILON
+    norm_centroids = np.linalg.norm(centroids, axis=1, keepdims=True).T + EPSILON
+    cosine = dot / (norm_pixels * norm_centroids)
+    cosine = np.clip(cosine, -1.0, 1.0)
+
+    if metric == "cosine":
+        return 1.0 - cosine
+    if metric == "angular":
+        return np.arccos(cosine)
+    if metric == "blended":
+        # Weighted sum of squared-Euclidean and angular distance, used by
+        # the enhanced clustering preset.
+        return euclidean_weight * np.sum(
+            diff * diff, axis=2
+        ) + angular_weight * np.arccos(cosine)
+
+    raise ValueError(f"Unsupported distance metric: '{metric}'")
+
+
+def recompute_centroids_numpy(
+    pixels: np.ndarray, labels: np.ndarray, centroids: np.ndarray
+) -> np.ndarray:
+    k = centroids.shape[0]
+    c = centroids.shape[1]
+    new_centroids = np.zeros((k, c), dtype=np.float32)
+
+    for idx in range(k):
+        members = pixels[labels == idx]
+        if members.size == 0:
+            rand_idx = np.random.default_rng().integers(0, pixels.shape[0])
+            new_centroids[idx] = pixels[rand_idx]
+        else:
+            new_centroids[idx] = members.mean(axis=0)
+
+    return np.clip(new_centroids, 0.0, 1.0)
+
+
+def ensure_population_numpy(
+    pixels: np.ndarray,
+    centroids: np.ndarray,
+    labels: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    k = centroids.shape[0]
+    counts = np.bincount(labels, minlength=k)
+    for missing in np.where(counts == 0)[0]:
+        largest = int(np.argmax(counts))
+        if counts[largest] <= 1:
+            centroids[missing] = centroids[largest]
+            counts[missing] = 1
+            continue
+        large_idx = np.where(labels == largest)[0]
+        group = pixels[large_idx]
+        dist = np.sum((group - centroids[largest]) ** 2, axis=1)
+        move_idx = large_idx[int(np.argmax(dist))]
+        labels[move_idx] = missing
+        centroids[missing] = pixels[move_idx]
+        counts[missing] = 1
+        counts[largest] -= 1
+    return centroids, labels
+
+
+def apply_temporal_smoothing_numpy(
+    prev: Optional[np.ndarray], centroids: np.ndarray, alpha: float, enabled: bool
+) -> np.ndarray:
+    if prev is None or not enabled or prev.shape != centroids.shape:
+        return centroids
+    blended = (1.0 - alpha) * prev + alpha * centroids
+    return np.clip(blended, 0.0, 1.0)
+
+
+# --------------------------- Torch helpers --------------------------- #
+def prepare_pixels_torch(
+    tensor: "torch.Tensor", spatial_weight: float, color_weight: float
+) -> Tuple["torch.Tensor", int]:
+    c, h, w = tensor.shape
+    pixels = tensor.permute(1, 2, 0).reshape(-1, c).contiguous()
+    color_dims = c
+    if spatial_weight > 0.0:
+        ys = torch.linspace(0.0, 1.0, h, device=tensor.device)
+        xs = torch.linspace(0.0, 1.0, w, device=tensor.device)
+        grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+        coords = torch.stack([grid_y, grid_x], dim=-1).reshape(-1, 2)
+        coords = coords * spatial_weight
+        pixels = torch.cat([pixels * color_weight, coords], dim=1)
+    else:
+        pixels = pixels * color_weight
+    return pixels, color_dims
+
+
+def init_centroids_torch(
+    pixels: "torch.Tensor",
+    k: int,
+    init: str,
+    device: "torch.device",
+) -> "torch.Tensor":
+    n_samples, c = pixels.shape
+    if init == "random" or n_samples == 0:
+        idx = torch.randint(0, max(1, n_samples), (k,), device=device, dtype=torch.long)
+        return pixels[idx % max(1, n_samples)].clone()
+
+    centroids = torch.empty((k, c), device=device, dtype=pixels.dtype)
+    first = torch.randint(0, n_samples, (1,), device=device)
+    centroids[0] = pixels[first]
+    closest = torch.full((n_samples,), float("inf"), device=device, dtype=pixels.dtype)
+
+    for idx in range(1, k):
+        diff = pixels.unsqueeze(1) - centroids[:idx].unsqueeze(0)
+        dist_sq = torch.sum(diff * diff, dim=2)
+        closest = torch.minimum(closest, dist_sq.min(dim=1).values)
+        total = torch.sum(closest)
+        if total.item() <= 0:
+            rand_idx = torch.randint(0, n_samples, (1,), device=device)
+            centroids[idx] = pixels[rand_idx]
+            continue
+        probs = closest / total
+        next_idx = torch.multinomial(probs, 1)
+        centroids[idx] = pixels[next_idx]
+
+    return centroids
+
+
+def compute_distance_torch(
+    pixels: "torch.Tensor",
+    centroids: "torch.Tensor",
+    metric: str,
+    *,
+    euclidean_weight: float = 0.8,
+    angular_weight: float = 0.2,
+) -> "torch.Tensor":
+    metric = metric.lower()
+    diff = pixels.unsqueeze(1) - centroids.unsqueeze(0)
+
+    if metric == "euclidean":
+        return torch.sqrt(torch.sum(diff * diff, dim=2) + EPSILON)
+    if metric == "manhattan":
+        return torch.sum(diff.abs(), dim=2)
+    if metric == "rmsd":
+        return torch.sqrt(torch.mean(diff * diff, dim=2) + EPSILON)
+    if metric == "mad":
+        return torch.mean(diff.abs(), dim=2)
+
+    dot = pixels @ centroids.t()
+    norm_pixels = torch.norm(pixels, dim=1, keepdim=True) + EPSILON
+    norm_centroids = torch.norm(centroids, dim=1, keepdim=True).t() + EPSILON
+    cosine = torch.clamp(dot / (norm_pixels * norm_centroids), -1.0, 1.0)
+
+    if metric == "cosine":
+        return 1.0 - cosine
+    if metric == "angular":
+        return torch.acos(cosine)
+    if metric == "blended":
+        return euclidean_weight * torch.sum(
+            diff * diff, dim=2
+        ) + angular_weight * torch.acos(cosine)
+
+    raise ValueError(f"Unsupported distance metric: '{metric}'")
+
+
+def recompute_centroids_torch(
+    pixels: "torch.Tensor",
+    labels: "torch.Tensor",
+    k: int,
+    device: "torch.device",
+) -> "torch.Tensor":
+    c = pixels.shape[1]
+    sums = torch.zeros((k, c), device=device, dtype=pixels.dtype)
+    sums = sums.index_add(0, labels, pixels)
+    counts = torch.bincount(labels, minlength=k).to(pixels.dtype).unsqueeze(1)
+    zero_mask = counts.squeeze(1) == 0
+    counts = counts.clamp_min(1.0)
+    centroids = sums / counts
+
+    if zero_mask.any():
+        rand_idx = torch.randint(
+            0, pixels.shape[0], (int(zero_mask.sum().item()),), device=device
+        )
+        centroids[zero_mask] = pixels[rand_idx]
+
+    return torch.clamp(centroids, 0.0, 1.0)
+
+
+def ensure_population_torch(
+    pixels: "torch.Tensor",
+    centroids: "torch.Tensor",
+    labels: "torch.Tensor",
+    device: "torch.device",
+) -> Tuple["torch.Tensor", "torch.Tensor"]:
+    k = centroids.shape[0]
+    counts = torch.bincount(labels, minlength=k).clone()
+    for missing in torch.where(counts == 0)[0]:
+        largest = int(torch.argmax(counts).item())
+        missing_idx = int(missing.item())
+        if counts[largest] <= 1:
+            centroids[missing_idx] = centroids[largest]
+            counts[missing_idx] = 1
+            continue
+        large_indices = torch.nonzero(labels == largest, as_tuple=False).squeeze(1)
+        large_pixels = pixels[large_indices]
+        diffs = large_pixels - centroids[largest]
+        dists = torch.sum(diffs * diffs, dim=1)
+        move_rel = int(torch.argmax(dists).item())
+        move_idx = int(large_indices[move_rel].item())
+        labels[move_idx] = missing_idx
+        centroids[missing_idx] = pixels[move_idx]
+        counts[missing_idx] = 1
+        counts[largest] -= 1
+    return centroids, labels
+
+
+def apply_temporal_smoothing_torch(
+    prev: Optional["torch.Tensor"],
+    centroids: "torch.Tensor",
+    alpha: float,
+    enabled: bool,
+) -> "torch.Tensor":
+    if prev is None or not enabled or prev.shape != centroids.shape:
+        return centroids
+    blended = (1.0 - alpha) * prev + alpha * centroids
+    return torch.clamp(blended, 0.0, 1.0)
+
+
+# --------------------- Pre-clustering downscale ---------------------- #
+def downscale_for_clustering(
+    frame: np.ndarray, downscale_factor: float, min_cluster_size: int
+) -> Tuple[np.ndarray, float]:
+    """Downscale a frame for faster clustering, clamped to keep min_cluster_size pixels per side."""
+    h, w = frame.shape[:2]
+    min_dim = min(h, w)
+    target_scale = min(1.0, max(downscale_factor, min_cluster_size / max(min_dim, 1)))
+    if target_scale >= 0.999:
+        return frame, 1.0
+    new_h = max(8, int(h * target_scale))
+    new_w = max(8, int(w * target_scale))
+    resized = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    return resized, target_scale

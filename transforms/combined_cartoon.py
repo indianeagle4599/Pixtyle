@@ -13,13 +13,13 @@ except ImportError:
 from transforms.base import TransformBase
 from transforms.edge_pop import EdgePopTransform
 from transforms.fourier_animate import FourierAnimateTransform
-from transforms.helpers import (
+from utils.color_utils import (
     color_pop_numpy,
     color_pop_torch,
     contrast_clip_numpy,
     contrast_clip_torch,
 )
-from transforms.clustering_kmeans import KMeansClusteringTransform
+from transforms.kmeans_cluster import KMeansClusteringTransform
 
 
 class CombinedCartoonTransform(TransformBase):
@@ -93,14 +93,10 @@ class CombinedCartoonTransform(TransformBase):
             else None
         )
         self.kmeans = (
-            KMeansClusteringTransform(**(kmeans_params or {}))
-            if use_kmeans
-            else None
+            KMeansClusteringTransform(**(kmeans_params or {})) if use_kmeans else None
         )
         self.edge_pop = (
-            EdgePopTransform(**(edge_pop_params or {}))
-            if use_edge_pop
-            else None
+            EdgePopTransform(**(edge_pop_params or {})) if use_edge_pop else None
         )
 
     # ------------------------------------------------------------------ #
@@ -188,9 +184,8 @@ class CombinedCartoonTransform(TransformBase):
             self._edge_mask_cache = mask.astype(np.float32)
             return self._edge_mask_cache
         smoothed = (
-            (1.0 - self.edge_mask_ema) * self._edge_mask_cache
-            + self.edge_mask_ema * mask
-        )
+            1.0 - self.edge_mask_ema
+        ) * self._edge_mask_cache + self.edge_mask_ema * mask
         self._edge_mask_cache = smoothed
         return smoothed
 
@@ -237,15 +232,11 @@ class CombinedCartoonTransform(TransformBase):
                 processed = self._finalize_numpy(processed, originals)
                 return processed
             tensor = (
-                torch.from_numpy(np.stack(processed))
-                .permute(0, 3, 1, 2)
-                .float()
+                torch.from_numpy(np.stack(processed)).permute(0, 3, 1, 2).float()
                 / 255.0
             )
             tensor = tensor.to(device=device) if device else tensor
-            tensor = contrast_clip_torch(
-                tensor, self.contrast_low, self.contrast_high
-            )
+            tensor = contrast_clip_torch(tensor, self.contrast_low, self.contrast_high)
             arr = (tensor.clamp(0.0, 1.0) * 255.0).byte().permute(0, 2, 3, 1)
             processed = [arr[i].cpu().numpy() for i in range(arr.shape[0])]
         processed = self._apply_fade(processed, originals)

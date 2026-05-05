@@ -25,9 +25,9 @@ class SceneChangeDetector:
     def _compute_hist(self, frame: np.ndarray) -> np.ndarray:
         hist_channels = []
         for ch in range(frame.shape[2]):
-            hist = cv2.calcHist(
-                [frame], [ch], None, [self.num_bins], [0, 256]
-            ).astype(np.float32)
+            hist = cv2.calcHist([frame], [ch], None, [self.num_bins], [0, 256]).astype(
+                np.float32
+            )
             hist = hist / (hist.sum() + 1e-8)
             hist_channels.append(hist)
         return np.concatenate(hist_channels, axis=0)
@@ -64,7 +64,10 @@ class SceneChangeDetector:
 
 
 def reset_if_scene_change(
-    obj, prev_frame: Optional[np.ndarray], curr_frame: Optional[np.ndarray], detector: SceneChangeDetector
+    obj,
+    prev_frame: Optional[np.ndarray],
+    curr_frame: Optional[np.ndarray],
+    detector: SceneChangeDetector,
 ) -> bool:
     """Utility to reset stateful transforms when a scene cut is detected."""
     if curr_frame is None:

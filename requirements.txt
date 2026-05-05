@@ -1,0 +1,19 @@
+# Core: transforms/, processors/, pixtyle.py, video_processing.py,
+#       scripts/test_stylizers.py, utils/
+numpy
+opencv-python  # PyPI name; `import cv2`
+torch  # CPU build by default; for CUDA: pip install torch --index-url https://download.pytorch.org/whl/cu124
+tqdm
+
+black
+
+# ytdlp.py
+yt-dlp
+
+# Optional: pixtyle.py --sr (SavedModel inference). Not imported at startup.
+# tensorflow
+
+# Optional: sr/ training & eval (see sr/requirements.txt)
+# tensorflow-addons
+# Pillow
+# matplotlib

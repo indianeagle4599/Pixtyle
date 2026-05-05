@@ -1,3 +1,17 @@
+# Agent/human collaboration doctrine — local by default.
+# Remove these lines to version-track them for a shared team setup.
+AGENTS.md
+CLAUDE.md
+agent-kit/
+docs/
+.claude/
+
+# Cursor IDE project config (often machine-specific).
+.cursor/
+
+# Manual
+.vid_temp/
+
 # Images
 *.png
 *.jpg
@@ -38,6 +52,10 @@
 *.m4a
 *.wma
 *.mka
+
+# Showcase assets — override the media wildcards above.
+!assets/
+!assets/**
 
 # Common Python ignores
 __pycache__/
