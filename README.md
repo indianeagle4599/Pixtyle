@@ -9,6 +9,8 @@ Turn real-world photos and videos into stylised, flat-colour living wallpapers
 using colour clustering, Fourier filtering, edge enhancement, and optional
 super-resolution upscaling.
 
+Project page: [Pixtyle on hiteshgoyal.me](https://hiteshgoyal.me/projects/pixtyle/)
+
 ---
 
 ## How it works
